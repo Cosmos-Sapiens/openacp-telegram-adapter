@@ -214,6 +214,7 @@ export class TelegramAdapter extends MessagingAdapter {
   // Telegram chat actions expire after ~5s, so we re-fire every 4s. Idempotent — safe to call
   // multiple times for the same key. Stopped via stopTypingPump() from session-cleanup hooks.
   // [KIROS_DM_PATCH] Takes explicit chatId so parallel chats (DM + group) each get their own pump.
+  // Auto-stops after 120s to prevent "forever typing" if cleanup hooks miss.
   private startTypingPump(chatId: number, threadId: number): void {
     const key = `${chatId}:${threadId}`;
     if (this.typingPumps.has(key)) return;
@@ -227,6 +228,8 @@ export class TelegramAdapter extends MessagingAdapter {
     fire();
     const timer = setInterval(fire, 4000);
     this.typingPumps.set(key, timer);
+    // Auto-stop after 120s as a safety net
+    setTimeout(() => this.stopTypingPump(chatId, threadId), 120_000);
   }
 
   // [OPENACP_TYPING_PUMP] Stop the typing pump for a chat+thread. No-op if none active.
@@ -1137,6 +1140,8 @@ export class TelegramAdapter extends MessagingAdapter {
   ): Promise<void> {
     this.getTracer(sessionId)?.log("telegram", { action: "handle:text", sessionId, text: content.text });
     const threadId = this.getThreadId(sessionId);
+    // [KIROS_DM_PATCH] Stop typing when agent sends text — user sees the reply.
+    this.stopTypingPump(this.getSessionChatId(sessionId), threadId);
     // Per-session dispatch queue serializes all events, so we can safely await here.
     if (!this.draftManager.hasDraft(sessionId)) {
       const mode = this.outputModeResolver.resolve(
